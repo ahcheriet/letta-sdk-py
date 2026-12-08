@@ -148,6 +148,37 @@ async def test_create_agent_returns_id():
     await client.close()
 
 
+async def test_management_pool_recovers_after_server_side_drop():
+    # Regression: the pooled management connection is shared by every
+    # agent_*/conversation_*/list_models command. When the server drops
+    # it (app-server restart, idle timeout, network blip) `closed` flips
+    # true — the pool MUST replace it on the next call instead of
+    # reusing the dead socket forever ("connection is closed" on every
+    # management command; live office-secretary incident 2026-12-01:
+    # brain pod restart bricked the body's reset-conversation endpoint
+    # until the pod was rolled out).
+    client = LettaAgentClient(url="ws://example.invalid/ws", auth_token="t")
+
+    dead = FakeAppServerConnection()
+    dead.closed = True  # simulate the server-side WS drop
+    client._management_connection = dead
+
+    fresh = FakeAppServerConnection()
+    fresh.set_response(
+        "conversation_create",
+        {"success": True, "conversation": {"id": "conv-new"}},
+    )
+    client._new_connection = lambda: fresh  # type: ignore[method-assign]
+
+    conv = await client.conversations.create(agent_id="agent-1")
+    assert conv["id"] == "conv-new"
+    assert client._management_connection is fresh  # pool replaced, not stuck
+    assert dead.request_log == []  # dead connection never reused
+    assert [c for c, _ in fresh.request_log] == ["conversation_create"]
+
+    await client.close()
+
+
 async def test_cloud_backend_rejected():
     with pytest.raises(ValueError, match="cloud"):
         LettaAgentClient(backend="cloud")

@@ -152,6 +152,17 @@ class LettaAgentClient:
             raise RuntimeError("Client is closed")
         if self._injected is not None:
             return self._injected
+        pooled = self._management_connection
+        if pooled is not None and bool(getattr(pooled, "closed", False)):
+            # The pooled management connection dropped server-side (app
+            # server restart, idle timeout, network blip). A dropped
+            # connection is not reusable — its socket is dead, so every
+            # request would fail with "connection is closed" forever.
+            # Management commands (agent_*, conversation_*, list_models)
+            # are stateless, so a fresh dial is always safe. Sessions
+            # self-heal via reconnect(); this is the management-side
+            # equivalent.
+            self._management_connection = None
         if self._management_connection is None:
             self._management_connection = self._new_connection()
         return self._management_connection
